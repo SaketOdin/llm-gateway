@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     state_backend: Literal["memory", "redis"] = "memory"
     usage_backend: Literal["memory", "postgres"] = "memory"
     redis_url: str = "redis://localhost:6379/0"
+    redis_max_connections: int = 100
+    redis_pool_timeout_s: float = 5.0
     database_url: str = "postgresql://gateway:gateway@localhost:5432/gateway"
     usage_flush_interval_s: float = 1.0
     usage_batch_size: int = 200

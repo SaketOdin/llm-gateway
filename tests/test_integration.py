@@ -14,7 +14,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from app.cache import CachedCompletion, RedisKVCache, RedisSemanticIndex, ResponseCache
 from app.domain import MessagesRequest, UsageEvent
@@ -38,8 +38,13 @@ def single_turn(text: str) -> MessagesRequest:
     )
 
 
+def _redis() -> Redis:
+    # Same pool type as production (app/container.py): wait for a connection, don't error.
+    return Redis(connection_pool=BlockingConnectionPool.from_url(REDIS_URL, max_connections=20))
+
+
 async def test_redis_token_bucket_is_atomic_under_concurrency() -> None:
-    redis = Redis.from_url(REDIS_URL)
+    redis = _redis()
     bucket = RedisTokenBucket(redis)
     key = f"t-{uid()}"
     results = await asyncio.gather(*[bucket.allow(key, per_minute=50) for _ in range(200)])
@@ -48,7 +53,7 @@ async def test_redis_token_bucket_is_atomic_under_concurrency() -> None:
 
 
 async def test_redis_budget_never_overspends_under_concurrency() -> None:
-    redis = Redis.from_url(REDIS_URL)
+    redis = _redis()
     budgets = BudgetManager(RedisBudgetStore(redis))
     tenant = f"t-{uid()}"
     limits = BudgetLimits(daily_tokens=1_000, monthly_usd=0)
@@ -66,7 +71,7 @@ async def test_cache_is_shared_across_replicas_via_redis() -> None:
     def replica(redis: Redis) -> ResponseCache:
         return ResponseCache(RedisKVCache(redis), RedisSemanticIndex(redis), HashingEmbedder(256))
 
-    r1, r2 = Redis.from_url(REDIS_URL), Redis.from_url(REDIS_URL)
+    r1, r2 = _redis(), _redis()
     tenant = f"t-{uid()}"
     req = single_turn("How do I rotate keys?")
     await replica(r1).store(tenant, req, CachedCompletion("answer", "claude-opus-5-5", "p", "end_turn", 1, 1))

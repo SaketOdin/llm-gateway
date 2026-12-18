@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from app.auth import KeyStore
 from app.cache import (
@@ -117,7 +117,19 @@ def build_container(
     for name in providers:
         BREAKER_STATE.labels(name).set(0)
 
-    redis = Redis.from_url(settings.redis_url) if settings.state_backend == "redis" else None
+    # BlockingConnectionPool makes callers wait for a free connection under load instead of
+    # failing with MaxConnectionsError (redis-py's default pool raises once it is exhausted).
+    redis = (
+        Redis(
+            connection_pool=BlockingConnectionPool.from_url(
+                settings.redis_url,
+                max_connections=settings.redis_max_connections,
+                timeout=settings.redis_pool_timeout_s,
+            )
+        )
+        if settings.state_backend == "redis"
+        else None
+    )
     embedder = HashingEmbedder(settings.embedding_dim)
     kv: KVCache
     semantic: SemanticIndex | None
