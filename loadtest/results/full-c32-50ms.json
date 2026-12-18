@@ -1,0 +1,180 @@
+{
+  "miss": {
+    "scenario": "miss",
+    "requests": 3000,
+    "errors": 0,
+    "error_rate": 0.0,
+    "throughput_rps": 346.8,
+    "p50_ms": 92.41,
+    "p95_ms": 115.29,
+    "p99_ms": 128.39,
+    "mean_ms": 91.66,
+    "cache": {
+      "bypass": 3000
+    },
+    "providers": {
+      "fake-primary": 3000
+    },
+    "statuses": {
+      "200": 3000
+    },
+    "overhead_p50_ms": 30.69,
+    "overhead_p95_ms": 44.68,
+    "overhead_p99_ms": 55.71,
+    "pipeline_overhead_p50_ms": 0.106,
+    "pipeline_overhead_p95_ms": 0.205
+  },
+  "hit": {
+    "scenario": "hit",
+    "requests": 3000,
+    "errors": 0,
+    "error_rate": 0.0,
+    "throughput_rps": 1182.5,
+    "p50_ms": 26.5,
+    "p95_ms": 30.3,
+    "p99_ms": 47.37,
+    "mean_ms": 26.9,
+    "cache": {
+      "exact": 3000
+    },
+    "providers": {
+      "cache": 3000
+    },
+    "statuses": {
+      "200": 3000
+    }
+  },
+  "stream": {
+    "scenario": "stream",
+    "requests": 1500,
+    "errors": 0,
+    "error_rate": 0.0,
+    "throughput_rps": 281.9,
+    "p50_ms": 112.34,
+    "p95_ms": 143.53,
+    "p99_ms": 156.98,
+    "mean_ms": 111.58,
+    "cache": {
+      "bypass": 1500
+    },
+    "providers": {
+      "fake-primary": 1500
+    },
+    "statuses": {
+      "200": 1500
+    },
+    "ttft_p50_ms": 107.98,
+    "ttft_p95_ms": 137.27
+  },
+  "failover": {
+    "1_healthy": {
+      "scenario": "healthy",
+      "requests": 1032,
+      "errors": 0,
+      "error_rate": 0.0,
+      "throughput_rps": 335.8,
+      "p50_ms": 95.72,
+      "p95_ms": 120.35,
+      "p99_ms": 129.34,
+      "mean_ms": 94.74,
+      "cache": {
+        "bypass": 1032
+      },
+      "providers": {
+        "fake-primary": 1032
+      },
+      "statuses": {
+        "200": 1032
+      },
+      "overhead_p50_ms": 32.39,
+      "overhead_p95_ms": 50.28,
+      "overhead_p99_ms": 56.67,
+      "pipeline_overhead_p50_ms": 0.106,
+      "pipeline_overhead_p95_ms": 0.21
+    },
+    "2_primary_down": {
+      "scenario": "outage",
+      "requests": 1792,
+      "errors": 0,
+      "error_rate": 0.0,
+      "throughput_rps": 351.9,
+      "p50_ms": 89.82,
+      "p95_ms": 113.88,
+      "p99_ms": 163.33,
+      "mean_ms": 90.35,
+      "cache": {
+        "bypass": 1792
+      },
+      "providers": {
+        "fake-secondary": 1792
+      },
+      "statuses": {
+        "200": 1792
+      },
+      "overhead_p50_ms": 30.45,
+      "overhead_p95_ms": 45.6,
+      "overhead_p99_ms": 102.9,
+      "pipeline_overhead_p50_ms": 0.251,
+      "pipeline_overhead_p95_ms": 0.504,
+      "breaker_after": {
+        "fake-primary": {
+          "circuit": "open"
+        },
+        "fake-secondary": {
+          "circuit": "closed"
+        }
+      }
+    },
+    "3_recovered": {
+      "scenario": "recovered",
+      "requests": 1030,
+      "errors": 0,
+      "error_rate": 0.0,
+      "throughput_rps": 335.5,
+      "p50_ms": 95.53,
+      "p95_ms": 115.54,
+      "p99_ms": 131.24,
+      "mean_ms": 94.44,
+      "cache": {
+        "bypass": 1030
+      },
+      "providers": {
+        "fake-secondary": 31,
+        "fake-primary": 999
+      },
+      "statuses": {
+        "200": 1030
+      },
+      "overhead_p50_ms": 34.05,
+      "overhead_p95_ms": 49.13,
+      "overhead_p99_ms": 65.17,
+      "pipeline_overhead_p50_ms": 0.116,
+      "pipeline_overhead_p95_ms": 0.253,
+      "breaker_after": {
+        "fake-primary": {
+          "circuit": "closed"
+        },
+        "fake-secondary": {
+          "circuit": "closed"
+        }
+      }
+    }
+  },
+  "failover_metrics": [
+    "gateway_circuit_transitions_total{provider=\"fake-primary\",to=\"open\"} 3.0",
+    "gateway_circuit_transitions_total{provider=\"fake-primary\",to=\"half_open\"} 3.0",
+    "gateway_circuit_transitions_total{provider=\"fake-primary\",to=\"closed\"} 1.0",
+    "gateway_retries_total{provider=\"fake-primary\",reason=\"503\"} 34.0",
+    "gateway_failovers_total{alias=\"fast\",from_provider=\"fake-primary\"} 1823.0"
+  ],
+  "environment": {
+    "python": "3.13.15",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 12,
+    "processor": "ARMv8 (64-bit) Family 8 Model 1 Revision 201, Qualcomm Technologies Inc",
+    "concurrency": 32,
+    "requests_per_scenario": 3000,
+    "fake_provider_latency_ms": "50.0 +/- 10.0",
+    "gateway_workers": 1
+  }
+}

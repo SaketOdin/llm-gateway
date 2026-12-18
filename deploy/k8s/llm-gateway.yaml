@@ -1,0 +1,104 @@
+# Kubernetes manifests for the stateless gateway tier. Redis and Postgres are expected
+# to be managed services (ElastiCache/Memorystore, RDS/Cloud SQL).
+apiVersion: v1
+kind: Namespace
+metadata: { name: llm-gateway }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: gateway-config, namespace: llm-gateway }
+data:
+  GW_ENV: prod
+  GW_PROVIDER_MODE: live
+  GW_STATE_BACKEND: redis
+  GW_USAGE_BACKEND: postgres
+  GW_BEDROCK_ENABLED: "true"
+  GW_BEDROCK_REGION: us-east-1
+  GW_FAULT_INJECTION_ENABLED: "false"
+  GW_API_KEYS_FILE: /etc/gateway/keys/api_keys.json
+  GW_OTEL_ENABLED: "true"
+  GW_OTEL_ENDPOINT: http://otel-collector.observability:4317
+---
+# Secrets (GW_REDIS_URL, GW_DATABASE_URL, GW_KEY_PEPPER, ANTHROPIC_API_KEY) live in
+# `gateway-secrets`, and hashed key records in `gateway-api-keys`, ideally synced from a
+# secrets manager by External Secrets Operator - never committed to git. AWS access
+# for Bedrock comes from IRSA (the service account below), not static keys.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: llm-gateway
+  namespace: llm-gateway
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/llm-gateway-bedrock-invoke
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: llm-gateway, namespace: llm-gateway }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: llm-gateway } }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app: llm-gateway }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      serviceAccountName: llm-gateway
+      # Long streams: give in-flight SSE responses time to finish on rollout.
+      terminationGracePeriodSeconds: 120
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: llm-gateway } }
+      containers:
+        - name: gateway
+          image: ghcr.io/saketodin/llm-gateway:latest
+          ports: [{ containerPort: 8000 }]
+          envFrom: [{ configMapRef: { name: gateway-config } }, { secretRef: { name: gateway-secrets } }]
+          volumeMounts: [{ name: api-keys, mountPath: /etc/gateway/keys, readOnly: true }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 500m, memory: 256Mi }
+            limits: { cpu: "2", memory: 512Mi }
+          readinessProbe: { httpGet: { path: /readyz, port: 8000 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 10 }
+          lifecycle:
+            preStop: { exec: { command: ["sleep", "5"] } }  # let the LB drain before SIGTERM
+      volumes:
+        - name: api-keys
+          secret: { secretName: gateway-api-keys }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: llm-gateway, namespace: llm-gateway }
+spec:
+  selector: { app: llm-gateway }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+# Scale on CPU: the gateway is I/O-bound per request but CPU-bound per replica on
+# JSON + HTTP handling (see docs/BENCHMARKS.md). Long LLM calls hold connections, not CPU.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: llm-gateway, namespace: llm-gateway }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: llm-gateway }
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+  behavior:
+    scaleDown: { stabilizationWindowSeconds: 300 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: llm-gateway, namespace: llm-gateway }
+spec:
+  minAvailable: 2
+  selector: { matchLabels: { app: llm-gateway } }

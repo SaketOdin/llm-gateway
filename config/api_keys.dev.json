@@ -1,0 +1,18 @@
+[
+  {
+    "key_hash": "352fc8f155f2d3bd63485b63764cadb716f66232524a2fe8bc19ad537a74561e",
+    "tenant": "acme",
+    "team": "search",
+    "role": "admin",
+    "rpm": 100000
+  },
+  {
+    "key_hash": "15f77f7795725b82c0ab8432e613f746cc506688602f58b3d628ef73e3fa19e9",
+    "tenant": "globex",
+    "team": "support",
+    "role": "member",
+    "rpm": 60,
+    "daily_token_budget": 200000,
+    "monthly_usd_budget": 25.0
+  }
+]

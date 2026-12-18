@@ -1,0 +1,37 @@
+{
+  "miss": {
+    "scenario": "miss",
+    "requests": 2000,
+    "errors": 0,
+    "error_rate": 0.0,
+    "throughput_rps": 1202.3,
+    "p50_ms": 52.52,
+    "p95_ms": 57.96,
+    "p99_ms": 74.33,
+    "mean_ms": 52.52,
+    "cache": {
+      "bypass": 2000
+    },
+    "providers": {
+      "fake-primary": 2000
+    },
+    "statuses": {
+      "200": 2000
+    },
+    "overhead_p50_ms": 49.64,
+    "overhead_p95_ms": 54.84,
+    "overhead_p99_ms": 69.21,
+    "pipeline_overhead_p50_ms": 0.06,
+    "pipeline_overhead_p95_ms": 0.102
+  },
+  "environment": {
+    "python": "3.13.15",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 12,
+    "processor": "ARMv8 (64-bit) Family 8 Model 1 Revision 201, Qualcomm Technologies Inc",
+    "concurrency": 64,
+    "requests_per_scenario": 2000,
+    "fake_provider_latency_ms": "0.0 +/- 0.0",
+    "gateway_workers": 1
+  }
+}

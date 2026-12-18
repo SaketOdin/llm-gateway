@@ -1,0 +1,70 @@
+# Full local stack: 2 stateless gateway replicas (host ports 8000 and 8001) sharing
+# Redis (rate limits, budgets, cache) and Postgres (usage ledger), plus Prometheus,
+# Grafana and Jaeger.
+#   docker compose up --build
+x-gateway-env: &gateway-env
+  GW_ENV: dev
+  GW_PROVIDER_MODE: ${GW_PROVIDER_MODE:-fake}
+  GW_STATE_BACKEND: redis
+  GW_USAGE_BACKEND: postgres
+  GW_REDIS_URL: redis://redis:6379/0
+  GW_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
+  GW_KEY_PEPPER: ${GW_KEY_PEPPER:-dev-pepper-change-me}
+  GW_OTEL_ENABLED: "true"
+  GW_OTEL_ENDPOINT: http://jaeger:4317
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  gateway:
+    build: .
+    environment: *gateway-env
+    ports: ["8000-8001:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    deploy:
+      replicas: 2
+
+  redis:
+    image: redis:7.4-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway
+      POSTGRES_DB: gateway
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway"]
+      interval: 5s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    ports: ["16686:16686"]
+
+volumes:
+  pgdata:

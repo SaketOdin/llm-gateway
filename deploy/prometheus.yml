@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: llm-gateway
+    metrics_path: /metrics
+    dns_sd_configs:            # every gateway replica behind the compose service name
+      - names: ["gateway"]
+        type: A
+        port: 8000
