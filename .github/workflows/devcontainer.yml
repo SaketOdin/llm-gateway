@@ -15,10 +15,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: devcontainers/ci@v0.3
-        env:
-          # Newer Compose versions build through bake, which rejects the Dockerfile the
-          # dev container CLI generates outside the build context.
-          COMPOSE_BAKE: "false"
         with:
           push: never
           runCmd: "pytest -q"

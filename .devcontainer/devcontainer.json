@@ -9,6 +9,9 @@
     5432,
     6379
   ],
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
   "containerEnv": {
     "GW_INTEGRATION": "1"
   },
