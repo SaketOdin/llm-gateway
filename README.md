@@ -201,6 +201,17 @@ PostgreSQL · Prometheus · Grafana · OpenTelemetry · Docker · Kubernetes · 
 
 Built with AI assistance (Claude); design decisions are documented in `docs/`.
 
+## Run in a dev container
+
+Needs Docker Desktop and VS Code with the **Dev Containers** extension (or the `devcontainer` CLI).
+Open the repo and choose **Reopen in Container**. It installs the dependencies and starts Postgres and Redis next to it, reachable on `localhost`, so the commands below work as-is:
+
+```bash
+pytest -q   # includes the integration tests against the real services
+```
+
+Ports forwarded to your machine: 8000. The same setup is built and tested in CI (`.github/workflows/devcontainer.yml`).
+
 ## License
 
 MIT

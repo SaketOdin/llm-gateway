@@ -1,0 +1,25 @@
+{
+  "name": "llm-gateway",
+  "dockerComposeFile": "compose.yaml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "shutdownAction": "stopCompose",
+  "forwardPorts": [
+    8000,
+    5432,
+    6379
+  ],
+  "containerEnv": {
+    "GW_INTEGRATION": "1"
+  },
+  "postCreateCommand": "pip install -e \".[dev]\"",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "ms-python.mypy-type-checker"
+      ]
+    }
+  }
+}

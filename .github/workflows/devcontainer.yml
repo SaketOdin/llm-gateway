@@ -1,0 +1,20 @@
+name: devcontainer
+
+# Builds the dev container (and its Postgres/Redis services, if any) and runs the test suite inside it,
+# so the local Docker setup is checked the same way the code is.
+on:
+  push:
+    branches: [main]
+    paths: [".devcontainer/**", ".github/workflows/devcontainer.yml"]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: devcontainers/ci@v0.3
+        with:
+          push: never
+          runCmd: "pytest -q"
