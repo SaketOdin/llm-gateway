@@ -127,3 +127,17 @@ def test_hashing_embedder_is_deterministic_and_normalised() -> None:
     assert v1 == v2
     assert cosine(v1, v1) == pytest.approx(1.0)
     assert cosine(v1, e.embed("quarterly revenue forecast")) < 0.5
+
+
+def test_fake_and_live_answers_never_share_cache_entries() -> None:
+    from app.cache import MemoryKVCache, MemorySemanticIndex, ResponseCache
+    from app.domain import MessagesRequest
+    from app.embeddings import HashingEmbedder
+
+    kv, sem = MemoryKVCache(), MemorySemanticIndex()
+    fake_cache = ResponseCache(kv, sem, HashingEmbedder(), namespace="fake")
+    live_cache = ResponseCache(kv, sem, HashingEmbedder(), namespace="live")
+    req = MessagesRequest.model_validate(
+        {"model": "fast", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    assert fake_cache.exact_key("acme", req) != live_cache.exact_key("acme", req)
+    assert fake_cache.semantic_scope("acme", req) != live_cache.semantic_scope("acme", req)

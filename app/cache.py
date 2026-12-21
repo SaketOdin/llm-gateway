@@ -14,7 +14,9 @@ What is cacheable (``CachePolicy``)
   effort and stop sequences - only the user text is compared fuzzily.
 
 Tenant isolation: every key and every semantic scope starts with the tenant id, so
-one tenant can never be served another tenant's cached completion.
+one tenant can never be served another tenant's cached completion. Keys are also
+namespaced by provider mode, so answers from the fake providers are never served in
+live mode (or the other way round) when both share one Redis.
 """
 
 from __future__ import annotations
@@ -201,6 +203,7 @@ class ResponseCache:
         threshold: float = 0.95,
         max_prompt_chars: int = 2000,
         enabled: bool = True,
+        namespace: str = "",
     ) -> None:
         self._kv = kv
         self._semantic = semantic
@@ -209,12 +212,12 @@ class ResponseCache:
         self._threshold = threshold
         self._max_prompt_chars = max_prompt_chars
         self.enabled = enabled
+        self._ns = f"{namespace}:" if namespace else ""
 
     # -------------------------------------------------------------- keys
 
-    @staticmethod
-    def exact_key(tenant: str, req: MessagesRequest) -> str:
-        return f"cache:{tenant}:{req.fingerprint()}"
+    def exact_key(self, tenant: str, req: MessagesRequest) -> str:
+        return f"cache:{self._ns}{tenant}:{req.fingerprint()}"
 
     def semantic_scope(self, tenant: str, req: MessagesRequest) -> str | None:
         """None when the request is not eligible for semantic caching."""
@@ -227,7 +230,7 @@ class ResponseCache:
              req.model_settings()],
             sort_keys=True,
         )
-        return f"{tenant}:{hashlib.sha256(scope.encode()).hexdigest()[:32]}"
+        return f"{self._ns}{tenant}:{hashlib.sha256(scope.encode()).hexdigest()[:32]}"
 
     # -------------------------------------------------------------- API
 
