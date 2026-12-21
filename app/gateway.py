@@ -444,6 +444,7 @@ class Gateway:
         # Providers either emit block events (Claude: text, tool_use, thinking at their own indexes)
         # or bare TextDelta for one implicit text block at index 0 (the fake provider).
         implicit_open = False
+        streamed_chars = 0  # all generated output seen (text, tool input JSON, thinking), for partial billing
         parts: list[str] = []
         end: StreamEnd | None = None
         stream_started = time.perf_counter()
@@ -456,6 +457,7 @@ class Gateway:
                         yield _sse("content_block_start", {"type": "content_block_start", "index": 0,
                                                            "content_block": {"type": "text", "text": ""}})
                     parts.append(event.text)
+                    streamed_chars += len(event.text)
                     yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
                                                        "delta": {"type": "text_delta", "text": event.text}})
                 elif isinstance(event, BlockStart):
@@ -464,6 +466,8 @@ class Gateway:
                 elif isinstance(event, BlockDelta):
                     if event.delta.get("type") == "text_delta":
                         parts.append(str(event.delta.get("text", "")))
+                    streamed_chars += sum(len(str(event.delta.get(k, "")))
+                                          for k in ("text", "partial_json", "thinking"))
                     yield _sse("content_block_delta", {"type": "content_block_delta", "index": event.index,
                                                        "delta": event.delta})
                 elif isinstance(event, BlockStop):
@@ -485,13 +489,13 @@ class Gateway:
             timing.upstream_s += time.perf_counter() - stream_started
             if end is None:
                 # Mid-stream failure or client disconnect: stop upstream generation and bill
-                # what we can estimate (input estimate + ~4 chars/token of output received).
+                # what we can estimate (input estimate + ~4 chars/token of all output received).
                 aclose = getattr(iterator, "aclose", None)
                 if aclose is not None:
                     with contextlib.suppress(Exception):
                         await aclose()
                 partial = Usage(input_tokens=req.estimated_input_tokens(),
-                                output_tokens=max(1, len("".join(parts)) // 4))
+                                output_tokens=max(1, streamed_chars // 4))
                 total = self._observe(ctx, req, target.provider, "partial", cache_result, timing, True)
                 await self._account(ctx, req, reservation, model=target.model, provider=target.provider,
                                     usage=partial, cache=cache_result, status="partial", latency_s=total)
