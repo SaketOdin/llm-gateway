@@ -199,7 +199,7 @@ Environment variables prefixed `GW_` (see `app/config.py` and `.env.example`). K
 Python · FastAPI · Anthropic Python SDK (Claude API, Bedrock, Vertex) · Redis (Lua) ·
 PostgreSQL · Prometheus · Grafana · OpenTelemetry · Docker · Kubernetes · GitHub Actions.
 
-Built with AI assistance (Claude); design decisions are documented in `docs/`.
+Designed and directed by Saket Gupta; code largely written with Claude (AI pair-programmer). Design decisions are documented in `docs/`.
 
 ## Run in a dev container
 
