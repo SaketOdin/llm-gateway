@@ -177,6 +177,10 @@ class CachedCompletion:
     stop_reason: str | None
     input_tokens: int
     output_tokens: int
+    content: list[dict[str, Any]] | None = None  # every block; None = one text block (older entries)
+
+    def blocks(self) -> list[dict[str, Any]]:
+        return self.content if self.content is not None else [{"type": "text", "text": self.text}]
 
     def dumps(self) -> str:
         return json.dumps(self.__dict__)
@@ -214,12 +218,13 @@ class ResponseCache:
 
     def semantic_scope(self, tenant: str, req: MessagesRequest) -> str | None:
         """None when the request is not eligible for semantic caching."""
-        if self._semantic is None or len(req.messages) != 1:
-            return None
+        if self._semantic is None or len(req.messages) != 1 or not req.is_text_only():
+            return None  # tools, images, documents: exact matches only
         if len(req.messages[0].text()) > self._max_prompt_chars:
             return None
         scope = json.dumps(
-            [req.model, req.system_text(), req.max_tokens, req.effort, req.stop_sequences or []],
+            [req.model, req.system_text(), req.max_tokens, req.effort, req.stop_sequences or [],
+             req.model_settings()],
             sort_keys=True,
         )
         return f"{tenant}:{hashlib.sha256(scope.encode()).hexdigest()[:32]}"

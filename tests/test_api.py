@@ -58,13 +58,26 @@ def test_dev_key_file_contains_no_raw_keys() -> None:
         {"temperature": 0.2},
         {"top_p": 0.9},
         {"top_k": 5},
-        {"thinking": {"type": "enabled", "budget_tokens": 1}},
+        {"thinking": {"type": "adaptive", "display": "summarized"}},
+        {"output_config": {"effort": "low"}},
     ],
 )
-def test_unsupported_sampling_params_are_rejected(client: TestClient, extra: dict) -> None:
+def test_model_settings_are_forwarded_not_rejected(client: TestClient, extra: dict) -> None:
+    # Whether a model accepts a setting is the model's call: the gateway forwards it.
     resp = client.post("/v1/messages", headers=A, json=body(**extra))
+    assert resp.status_code == 200, resp.text
+
+
+def test_unknown_top_level_fields_are_still_rejected(client: TestClient) -> None:
+    resp = client.post("/v1/messages", headers=A, json=body(not_a_field=1))
     assert resp.status_code == 400
     assert resp.json()["error"]["type"] == "invalid_request_error"
+
+
+def test_unknown_block_types_are_rejected(client: TestClient) -> None:
+    b = body()
+    b["messages"][0]["content"] = [{"type": "hologram", "data": "x"}]
+    assert client.post("/v1/messages", headers=A, json=b).status_code == 400
 
 
 def test_assistant_prefill_is_rejected(client: TestClient) -> None:

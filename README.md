@@ -113,7 +113,7 @@ docker compose up --build          # 2 gateway replicas + Redis + Postgres + Pro
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/v1/messages` | Anthropic-shaped `{model, messages, max_tokens, system?, stream?, stop_sequences?, effort?}`; JSON or SSE. Response adds `gateway: {provider, cache, attempts, cost_usd, latency_ms, ...}` |
+| `POST` | `/v1/messages` | Messages API body: `{model, messages, max_tokens, system?, stream?, stop_sequences?, effort?, tools?, tool_choice?, thinking?, output_config?, temperature?, top_p?, top_k?, metadata?}`; any content block (text, image, document, tool_use, tool_result, thinking); JSON or SSE. Response adds `gateway: {provider, cache, attempts, cost_usd, latency_ms, ...}` |
 | `GET` | `/v1/usage?tenant&from&to` | Usage and cost aggregated by model, plus budget consumption (admins may query other tenants) |
 | `GET` | `/v1/models` | Aliases and their provider chains |
 | `GET` | `/v1/admin/providers` | Circuit-breaker state per provider (admin) |

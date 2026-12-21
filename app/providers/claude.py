@@ -11,9 +11,10 @@ Design notes
 * Credentials are never passed explicitly; each client resolves them from its
   standard chain (``ANTHROPIC_API_KEY`` / ``ant auth login`` profile, AWS credential
   chain, GCP Application Default Credentials), injected from a secret store in prod.
-* Current models: thinking is adaptive by default, so we omit ``thinking``; depth is
-  controlled with ``output_config.effort``. Sampling parameters and
-  ``budget_tokens`` are never sent.
+* Model settings (``thinking``, ``output_config``, sampling, tools) are forwarded
+  exactly as the caller sent them and nothing is added: current models think
+  adaptively by default, so an omitted ``thinking`` stays omitted. A model that
+  rejects a setting answers 400, which reaches the caller unchanged.
 * On the first-party API, Opus/Sonnet requests opt into the server-side refusal
   fallback; ``response.model`` then reports the model that actually served, and
   that is what we bill.
@@ -28,12 +29,14 @@ import anthropic
 
 from app.domain import Usage
 from app.providers.base import (
+    BlockDelta,
+    BlockStart,
+    BlockStop,
     ProviderError,
     ProviderRequest,
     ProviderResponse,
     StreamEnd,
     StreamEvent,
-    TextDelta,
     is_retryable_status,
 )
 
@@ -64,6 +67,15 @@ def _map_error(exc: Exception, provider: str) -> ProviderError:
             retry_after=retry_after,
         )
     return ProviderError(f"{provider}: {type(exc).__name__}", retryable=False)
+
+
+def _dump(obj: Any) -> dict[str, Any]:
+    """SDK model (or a test stub) -> plain dict."""
+    if hasattr(obj, "model_dump"):
+        return dict(obj.model_dump(exclude_none=True))
+    if isinstance(obj, dict):
+        return dict(obj)
+    return {k: v for k, v in vars(obj).items() if v is not None}
 
 
 def _usage(raw: Any) -> Usage:
@@ -99,8 +111,9 @@ class ClaudeProvider:
             kwargs["system"] = req.system
         if req.stop_sequences:
             kwargs["stop_sequences"] = req.stop_sequences
+        kwargs.update(req.settings)
         if req.effort:
-            kwargs["output_config"] = {"effort": req.effort}
+            kwargs["output_config"] = {**kwargs.get("output_config", {}), "effort": req.effort}
         if self._refusal_fallback and req.model in _FALLBACK_MODELS:
             kwargs["betas"] = [_FALLBACK_BETA]
             kwargs["fallbacks"] = "default"
@@ -115,23 +128,31 @@ class ClaudeProvider:
             raise _map_error(exc, self.name) from exc
         text = "".join(b.text for b in msg.content if getattr(b, "type", None) == "text")
         return ProviderResponse(
-            id=msg.id, model=msg.model, text=text, stop_reason=msg.stop_reason, usage=_usage(msg.usage)
+            id=msg.id, model=msg.model, text=text, stop_reason=msg.stop_reason, usage=_usage(msg.usage),
+            content=[_dump(b) for b in msg.content],
         )
 
     async def stream(self, req: ProviderRequest) -> AsyncIterator[StreamEvent]:
         resource, kwargs = self._call(req)
         try:
             async with resource.stream(**kwargs) as stream:
+                # Relay the raw block events (text, tool_use input JSON, thinking...) and skip the
+                # SDK's convenience events, which repeat the same data.
                 async for event in stream:
-                    if event.type == "text":
-                        yield TextDelta(event.text)
+                    if event.type == "content_block_start":
+                        yield BlockStart(event.index, _dump(event.content_block))
+                    elif event.type == "content_block_delta":
+                        yield BlockDelta(event.index, _dump(event.delta))
+                    elif event.type == "content_block_stop":
+                        yield BlockStop(event.index)
                 final = await stream.get_final_message()
         except ProviderError:
             raise
         except Exception as exc:
             raise _map_error(exc, self.name) from exc
         yield StreamEnd(
-            id=final.id, model=final.model, stop_reason=final.stop_reason, usage=_usage(final.usage)
+            id=final.id, model=final.model, stop_reason=final.stop_reason, usage=_usage(final.usage),
+            content=[_dump(b) for b in getattr(final, "content", None) or []],
         )
 
     async def close(self) -> None:
