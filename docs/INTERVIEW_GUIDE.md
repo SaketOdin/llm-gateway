@@ -146,10 +146,14 @@ covers all three; only construction differs. Bedrock model ids take the `anthrop
 prefix; Vertex uses the bare id. Credentials come from each platform's standard chain.
 
 **Q: What request parameters do you forward?**
-`model`, `system`, `messages`, `max_tokens`, `stop_sequences`, and `effort` as
-`output_config.effort`. Current Claude models use adaptive thinking by default and reject
-`temperature`/`top_p`/`top_k` and `budget_tokens`, so the gateway rejects them at the edge
-(`extra="forbid"`, 400) instead of spending a round trip. Assistant prefill is rejected too.
+Everything the Messages API defines that changes the answer: `model`, `system` (blocks with
+`cache_control` are kept), `messages` with any content block, `max_tokens`,
+`stop_sequences`, `tools`, `tool_choice`, `thinking`, `output_config` (`effort` is a
+shorthand for `output_config.effort`) and the sampling fields. Nothing is added: current
+models think adaptively by default, so an omitted `thinking` stays omitted. Whether a
+model accepts a setting is the model's call, so a rejection comes back as its 400 instead
+of the gateway guessing per model. Unknown top-level fields are still a 400
+(`extra="forbid"`), and assistant prefill is rejected.
 
 ## Scaling and operations
 

@@ -1,12 +1,17 @@
 """Domain model: the gateway's public request/response schema and core value types.
 
-The request body is a subset of the Anthropic Messages API so existing clients can
-point their base URL at the gateway. Two deliberate restrictions:
+The request body is the Anthropic Messages API, so existing clients can point their
+base URL at the gateway:
 
-* ``extra="forbid"`` - unknown fields (``temperature``, ``top_p``, ``top_k``,
-  ``thinking.budget_tokens`` ...) are rejected with 422 instead of being silently
-  dropped. Current Claude models reject sampling parameters anyway, so failing fast
-  at the edge saves a provider round trip.
+* Content blocks: text, image, document, tool_use, tool_result, thinking and
+  redacted_thinking, plus ``tools`` / ``tool_choice`` for tool use. Block bodies are
+  passed through to the provider unchanged (only the ``type`` is checked), so new
+  block fields work without a gateway release.
+* Model settings - ``thinking``, ``output_config``, ``temperature``, ``top_p``,
+  ``top_k`` - are forwarded as sent. Whether a model accepts them is the model's
+  call: a rejection comes back as the provider's 400, not silently dropped.
+* ``extra="forbid"`` on the request itself: an unknown top-level field is a 422,
+  because silently ignoring it would change behaviour without telling the caller.
 * The conversation must end with a ``user`` turn - assistant prefill is not
   supported by current Claude models.
 """
@@ -17,7 +22,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -25,21 +30,76 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 CacheResult = Literal["miss", "exact", "semantic", "bypass"]
 
 
+BlockType = Literal["text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking"]
+# Rough token cost of non-text blocks for the pre-flight budget estimate (reconciled after the call).
+IMAGE_TOKENS_ESTIMATE = 1600
+
+
 class TextBlock(BaseModel):
+    """A text block in ``system`` (``cache_control`` allowed, for prompt caching)."""
+
     model_config = ConfigDict(extra="forbid")
     type: Literal["text"] = "text"
     text: str
+    cache_control: dict[str, Any] | None = None
+
+
+class ContentBlock(BaseModel):
+    """Any Messages API content block. Only ``type`` is validated; the rest is passed through."""
+
+    model_config = ConfigDict(extra="allow")
+    type: BlockType
+
+    def wire(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+    def text_for_estimate(self) -> str:
+        data = self.wire()
+        if self.type == "text":
+            return str(data.get("text", ""))
+        if self.type == "image":
+            return ""
+        if self.type == "tool_result":
+            c = data.get("content")
+            if isinstance(c, str):
+                return c
+            return json.dumps(c or "")
+        return json.dumps(data, ensure_ascii=False)
 
 
 class Message(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role: Literal["user", "assistant"]
-    content: str | list[TextBlock]
+    content: str | list[ContentBlock]
 
     def text(self) -> str:
+        """The message's text blocks joined (what semantic caching and estimates look at)."""
         if isinstance(self.content, str):
             return self.content
-        return "".join(b.text for b in self.content)
+        return "".join(str(b.wire().get("text", "")) for b in self.content if b.type == "text")
+
+    def is_text_only(self) -> bool:
+        return isinstance(self.content, str) or all(b.type == "text" for b in self.content)
+
+    def wire(self) -> dict[str, Any]:
+        content: str | list[dict[str, Any]] = (
+            self.content if isinstance(self.content, str) else [b.wire() for b in self.content]
+        )
+        return {"role": self.role, "content": content}
+
+    def estimate_chars(self) -> tuple[int, int]:
+        """(characters of text-like content, number of images)."""
+        if isinstance(self.content, str):
+            return len(self.content), 0
+        chars = sum(len(b.text_for_estimate()) for b in self.content)
+        return chars, sum(1 for b in self.content if b.type == "image")
+
+
+class Tool(BaseModel):
+    """A tool definition. ``name`` is required; the rest (schema, type, cache_control...) passes through."""
+
+    model_config = ConfigDict(extra="allow")
+    name: str
 
 
 class MessagesRequest(BaseModel):
@@ -53,8 +113,15 @@ class MessagesRequest(BaseModel):
     system: str | list[TextBlock] | None = None
     stream: bool = False
     stop_sequences: list[str] | None = Field(default=None, max_length=8)
-    effort: Effort | None = Field(default=None, description="Forwarded as output_config.effort")
+    effort: Effort | None = Field(default=None, description="Shorthand for output_config.effort")
     metadata: dict[str, str] | None = None
+    tools: list[Tool] | None = None
+    tool_choice: dict[str, Any] | None = None
+    thinking: dict[str, Any] | None = None
+    output_config: dict[str, Any] | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
 
     @model_validator(mode="after")
     def _check_turns(self) -> MessagesRequest:
@@ -71,6 +138,37 @@ class MessagesRequest(BaseModel):
             return self.system
         return "".join(b.text for b in self.system)
 
+    def system_wire(self) -> str | list[dict[str, Any]]:
+        """System prompt as sent upstream: blocks kept when they carry cache_control."""
+        if self.system is None or isinstance(self.system, str):
+            return self.system or ""
+        if any(b.cache_control for b in self.system):
+            return [b.model_dump(exclude_none=True) for b in self.system]
+        return self.system_text()
+
+    def merged_output_config(self) -> dict[str, Any] | None:
+        cfg = dict(self.output_config or {})
+        if self.effort and "effort" not in cfg:
+            cfg["effort"] = self.effort
+        return cfg or None
+
+    def model_settings(self) -> dict[str, Any]:
+        """Everything besides model/messages/system/max_tokens that changes the output."""
+        out: dict[str, Any] = {}
+        if self.tools:
+            out["tools"] = [t.model_dump(exclude_none=True) for t in self.tools]
+        for name in ("tool_choice", "thinking", "temperature", "top_p", "top_k"):
+            value = getattr(self, name)
+            if value is not None:
+                out[name] = value
+        cfg = self.merged_output_config()
+        if cfg:
+            out["output_config"] = cfg
+        return out
+
+    def is_text_only(self) -> bool:
+        return not self.tools and all(m.is_text_only() for m in self.messages)
+
     def fingerprint(self) -> str:
         """Stable hash of everything that affects the model output.
 
@@ -78,14 +176,23 @@ class MessagesRequest(BaseModel):
         semantically identical requests from different SDKs share a cache entry.
         ``stream`` and ``metadata`` are excluded: they do not change the output.
         """
-        canonical = {
+        canonical: dict[str, Any] = {
             "model": self.model,
             "system": self.system_text(),
-            "messages": [{"role": m.role, "content": m.text()} for m in self.messages],
+            "messages": [
+                {"role": m.role, "content": m.text() if m.is_text_only() else m.wire()["content"]}
+                for m in self.messages
+            ],
             "max_tokens": self.max_tokens,
             "stop_sequences": self.stop_sequences or [],
-            "effort": self.effort,
+            "effort": (self.merged_output_config() or {}).get("effort"),
         }
+        settings = self.model_settings()
+        if set(settings.get("output_config", {})) <= {"effort"}:
+            settings.pop("output_config", None)  # effort is already in the key above
+        # Only present when used, so text-only requests keep the same cache key as before.
+        if settings:
+            canonical["settings"] = settings
         raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -95,8 +202,14 @@ class MessagesRequest(BaseModel):
         Deliberately conservative; the reservation is reconciled with the provider's
         real usage after the call.
         """
-        chars = len(self.system_text()) + sum(len(m.text()) for m in self.messages)
-        return chars // 4 + 8 * len(self.messages) + 16
+        chars, images = len(self.system_text()), 0
+        for m in self.messages:
+            c, i = m.estimate_chars()
+            chars += c
+            images += i
+        if self.tools:
+            chars += len(json.dumps([t.model_dump(exclude_none=True) for t in self.tools]))
+        return chars // 4 + 8 * len(self.messages) + 16 + IMAGE_TOKENS_ESTIMATE * images
 
 
 class Usage(BaseModel):
@@ -126,12 +239,19 @@ class GatewayInfo(BaseModel):
     request_id: str
 
 
+class ResponseBlock(BaseModel):
+    """A content block in a response: text, tool_use, thinking... passed through as the model sent it."""
+
+    model_config = ConfigDict(extra="allow")
+    type: str
+
+
 class MessagesResponse(BaseModel):
     id: str
     type: Literal["message"] = "message"
     role: Literal["assistant"] = "assistant"
     model: str
-    content: list[TextBlock]
+    content: list[ResponseBlock]
     stop_reason: str | None
     usage: Usage
     gateway: GatewayInfo

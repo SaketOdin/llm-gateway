@@ -6,19 +6,27 @@
   so a load-test run is reproducible.
 * ``set_faults()`` lets the load test (or an operator in dev) inject an outage at
   runtime to exercise circuit breakers and failover.
+* Tool use: when the request offers tools and the last user turn names one of them
+  (and is not itself a tool result), the fake calls that tool, with the user's text
+  as its ``query`` argument. That makes tool flows testable offline, deterministically.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import random
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Any
 
 from app.domain import Usage
 from app.providers.base import (
+    BlockDelta,
+    BlockStart,
+    BlockStop,
     ProviderError,
     ProviderRequest,
     ProviderResponse,
@@ -68,16 +76,32 @@ class FakeProvider:
     # ------------------------------------------------------------------ helpers
 
     def _answer(self, req: ProviderRequest) -> str:
-        digest = hashlib.sha256(
-            (req.model + req.system + "|".join(m["content"] for m in req.messages)).encode()
-        ).digest()
+        digest = hashlib.sha256((req.model + req.system_text() + req.prompt_text()).encode()).digest()
         n_words = min(req.max_tokens, 12 + digest[0] % 20)
         words = [_WORDS[b % len(_WORDS)] for b in (digest * 4)[:n_words]]
         return " ".join(words).capitalize() + "."
 
     def _usage(self, req: ProviderRequest, text: str) -> Usage:
-        prompt = req.system + " ".join(m["content"] for m in req.messages)
+        prompt = req.system_text() + " " + req.prompt_text()
         return Usage(input_tokens=count_tokens(prompt), output_tokens=count_tokens(text))
+
+    @staticmethod
+    def _tool_call(req: ProviderRequest) -> dict[str, Any] | None:
+        tools = req.settings.get("tools") or []
+        if not tools or not req.messages:
+            return None
+        last = req.messages[-1]["content"]
+        blocks = [{"type": "text", "text": last}] if isinstance(last, str) else last
+        if any(b.get("type") == "tool_result" for b in blocks):
+            return None
+        text = " ".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+        for tool in tools:
+            name = str(tool.get("name", ""))
+            if name and name in text:
+                digest = hashlib.sha256((name + text).encode()).hexdigest()[:20]
+                return {"type": "tool_use", "id": f"toolu_fake_{digest}", "name": name,
+                        "input": {"query": text[:200]}}
+        return None
 
     async def _latency_and_faults(self) -> None:
         self.calls += 1
@@ -98,6 +122,12 @@ class FakeProvider:
 
     async def complete(self, req: ProviderRequest) -> ProviderResponse:
         await self._latency_and_faults()
+        call = self._tool_call(req)
+        if call is not None:
+            return ProviderResponse(
+                id=f"msg_fake_{uuid.uuid4().hex[:16]}", model=req.model, text="", stop_reason="tool_use",
+                usage=self._usage(req, json.dumps(call["input"])), content=[call],
+            )
         text = self._answer(req)
         return ProviderResponse(
             id=f"msg_fake_{uuid.uuid4().hex[:16]}",
@@ -109,6 +139,16 @@ class FakeProvider:
 
     async def stream(self, req: ProviderRequest) -> AsyncIterator[StreamEvent]:
         await self._latency_and_faults()  # time-to-first-token
+        call = self._tool_call(req)
+        if call is not None:
+            raw = json.dumps(call["input"])
+            yield BlockStart(0, {"type": "tool_use", "id": call["id"], "name": call["name"], "input": {}})
+            for i in range(0, len(raw), 16):
+                yield BlockDelta(0, {"type": "input_json_delta", "partial_json": raw[i:i + 16]})
+            yield BlockStop(0)
+            yield StreamEnd(id=f"msg_fake_{uuid.uuid4().hex[:16]}", model=req.model, stop_reason="tool_use",
+                            usage=self._usage(req, raw), content=[call])
+            return
         text = self._answer(req)
         words = text.split(" ")
         for i, word in enumerate(words):

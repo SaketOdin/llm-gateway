@@ -9,8 +9,8 @@ provider-agnostic and unit-testable with the fake provider.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from app.domain import Effort, Usage
 
@@ -18,25 +18,71 @@ from app.domain import Effort, Usage
 @dataclass(frozen=True)
 class ProviderRequest:
     model: str  # concrete, provider-specific model id (e.g. "anthropic.claude-opus-5-5")
-    system: str
-    messages: list[dict[str, str]]  # [{"role": ..., "content": ...}]
+    system: str | list[dict[str, Any]]  # a string, or text blocks when they carry cache_control
+    messages: list[dict[str, Any]]  # [{"role": ..., "content": str | [blocks]}]
     max_tokens: int
     stop_sequences: list[str] | None = None
     effort: Effort | None = None
+    # tools, tool_choice, thinking, output_config, temperature, top_p, top_k - forwarded as sent
+    settings: dict[str, Any] = field(default_factory=dict)
+
+    def system_text(self) -> str:
+        if isinstance(self.system, str):
+            return self.system
+        return "".join(str(b.get("text", "")) for b in self.system)
+
+    def prompt_text(self) -> str:
+        """All text in the conversation (fake provider and rough token counts)."""
+        parts: list[str] = []
+        for m in self.messages:
+            c = m["content"]
+            if isinstance(c, str):
+                parts.append(c)
+                continue
+            for b in c:
+                if b.get("type") == "text":
+                    parts.append(str(b.get("text", "")))
+                elif b.get("type") == "tool_result":
+                    rc = b.get("content")
+                    parts.append(rc if isinstance(rc, str) else str(rc or ""))
+        return "|".join(parts)
 
 
 @dataclass
 class ProviderResponse:
     id: str
     model: str  # model that actually served the request (may differ after a refusal fallback)
-    text: str
+    text: str  # the text blocks joined
     stop_reason: str | None
     usage: Usage
+    content: list[dict[str, Any]] | None = None  # every block (text, tool_use, thinking...); None = [text]
+
+    def blocks(self) -> list[dict[str, Any]]:
+        return self.content if self.content is not None else [{"type": "text", "text": self.text}]
 
 
 @dataclass
 class TextDelta:
+    """Text for a single implicit text block (simple providers such as the fake)."""
+
     text: str
+
+
+@dataclass
+class BlockStart:
+    index: int
+    block: dict[str, Any]
+
+
+@dataclass
+class BlockDelta:
+    index: int
+    delta: dict[str, Any]  # text_delta, input_json_delta, thinking_delta, signature_delta...
+
+
+@dataclass
+class BlockStop:
+    index: int
 
 
 @dataclass
@@ -45,9 +91,10 @@ class StreamEnd:
     model: str
     stop_reason: str | None
     usage: Usage
+    content: list[dict[str, Any]] | None = None  # the complete message's blocks, for the cache
 
 
-StreamEvent = TextDelta | StreamEnd
+StreamEvent = TextDelta | BlockStart | BlockDelta | BlockStop | StreamEnd
 
 
 class ProviderError(Exception):

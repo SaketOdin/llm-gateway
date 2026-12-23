@@ -154,6 +154,8 @@ def build_container(
         threshold=settings.semantic_threshold,
         max_prompt_chars=settings.semantic_max_prompt_chars,
         enabled=settings.cache_enabled,
+        # Fake and live answers must never share entries (same aliases, same Redis).
+        namespace=settings.provider_mode,
     )
     store: UsageStore = usage_store or (
         PostgresUsageStore(settings.database_url)

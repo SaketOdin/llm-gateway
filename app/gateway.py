@@ -26,7 +26,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import structlog
 
@@ -38,8 +38,8 @@ from app.domain import (
     MessagesRequest,
     MessagesResponse,
     RateLimited,
+    ResponseBlock,
     Tenant,
-    TextBlock,
     UpstreamError,
     UpstreamUnavailable,
     Usage,
@@ -62,6 +62,9 @@ from app.observability import (
 )
 from app.pricing import cost_usd, estimate_cost_usd
 from app.providers.base import (
+    BlockDelta,
+    BlockStart,
+    BlockStop,
     Provider,
     ProviderError,
     ProviderRequest,
@@ -101,6 +104,23 @@ class Timing:
 
 def _sse(event: str, data: dict[str, object]) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n".encode()
+
+
+def _replay_block(index: int, block: dict[str, Any]) -> list[bytes]:
+    """SSE frames for one cached block. Text streams as a delta (as clients expect); any other
+    block arrives complete in its start event, which SDKs accumulate as-is."""
+    if block.get("type") == "text":
+        return [
+            _sse("content_block_start", {"type": "content_block_start", "index": index,
+                                         "content_block": {"type": "text", "text": ""}}),
+            _sse("content_block_delta", {"type": "content_block_delta", "index": index,
+                                         "delta": {"type": "text_delta", "text": block.get("text", "")}}),
+            _sse("content_block_stop", {"type": "content_block_stop", "index": index}),
+        ]
+    return [
+        _sse("content_block_start", {"type": "content_block_start", "index": index, "content_block": block}),
+        _sse("content_block_stop", {"type": "content_block_stop", "index": index}),
+    ]
 
 
 class Gateway:
@@ -192,11 +212,13 @@ class Gateway:
     def _provider_request(self, req: MessagesRequest, target: RouteTarget) -> ProviderRequest:
         return ProviderRequest(
             model=target.model,
-            system=req.system_text(),
-            messages=[{"role": m.role, "content": m.text()} for m in req.messages],
+            system=req.system_wire(),
+            # Text-only turns are sent as plain strings (as before); anything else keeps its blocks.
+            messages=[{"role": m.role, "content": m.text()} if m.is_text_only() else m.wire()
+                      for m in req.messages],
             max_tokens=req.max_tokens,
             stop_sequences=req.stop_sequences,
-            effort=req.effort,
+            settings=req.model_settings(),  # includes output_config (and effort inside it)
         )
 
     async def _with_failover(
@@ -355,6 +377,7 @@ class Gateway:
         return CachedCompletion(
             text=resp.text, model=resp.model, provider=provider, stop_reason=resp.stop_reason,
             input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens,
+            content=resp.content,
         )
 
     def _response(
@@ -365,7 +388,7 @@ class Gateway:
         return MessagesResponse(
             id=message_id or f"msg_gw_{uuid.uuid4().hex[:20]}",
             model=c.model,
-            content=[TextBlock(text=c.text)],
+            content=[ResponseBlock(**b) for b in c.blocks()],
             stop_reason=c.stop_reason,
             usage=usage or Usage(input_tokens=c.input_tokens, output_tokens=c.output_tokens),
             gateway=GatewayInfo(
@@ -418,8 +441,10 @@ class Gateway:
         yield _sse("message_start", {"type": "message_start", "message": {
             "id": message_id, "type": "message", "role": "assistant", "model": target.model,
             "content": [], "stop_reason": None, "usage": {"input_tokens": 0, "output_tokens": 0}}})
-        yield _sse("content_block_start", {"type": "content_block_start", "index": 0,
-                                           "content_block": {"type": "text", "text": ""}})
+        # Providers either emit block events (Claude: text, tool_use, thinking at their own indexes)
+        # or bare TextDelta for one implicit text block at index 0 (the fake provider).
+        implicit_open = False
+        streamed_chars = 0  # all generated output seen (text, tool input JSON, thinking), for partial billing
         parts: list[str] = []
         end: StreamEnd | None = None
         stream_started = time.perf_counter()
@@ -427,9 +452,26 @@ class Gateway:
             event: StreamEvent | None = first
             while event is not None:
                 if isinstance(event, TextDelta):
+                    if not implicit_open:
+                        implicit_open = True
+                        yield _sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                                           "content_block": {"type": "text", "text": ""}})
                     parts.append(event.text)
+                    streamed_chars += len(event.text)
                     yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
                                                        "delta": {"type": "text_delta", "text": event.text}})
+                elif isinstance(event, BlockStart):
+                    yield _sse("content_block_start", {"type": "content_block_start", "index": event.index,
+                                                       "content_block": event.block})
+                elif isinstance(event, BlockDelta):
+                    if event.delta.get("type") == "text_delta":
+                        parts.append(str(event.delta.get("text", "")))
+                    streamed_chars += sum(len(str(event.delta.get(k, "")))
+                                          for k in ("text", "partial_json", "thinking"))
+                    yield _sse("content_block_delta", {"type": "content_block_delta", "index": event.index,
+                                                       "delta": event.delta})
+                elif isinstance(event, BlockStop):
+                    yield _sse("content_block_stop", {"type": "content_block_stop", "index": event.index})
                 else:
                     end = event
                     break
@@ -447,13 +489,13 @@ class Gateway:
             timing.upstream_s += time.perf_counter() - stream_started
             if end is None:
                 # Mid-stream failure or client disconnect: stop upstream generation and bill
-                # what we can estimate (input estimate + ~4 chars/token of output received).
+                # what we can estimate (input estimate + ~4 chars/token of all output received).
                 aclose = getattr(iterator, "aclose", None)
                 if aclose is not None:
                     with contextlib.suppress(Exception):
                         await aclose()
                 partial = Usage(input_tokens=req.estimated_input_tokens(),
-                                output_tokens=max(1, len("".join(parts)) // 4))
+                                output_tokens=max(1, streamed_chars // 4))
                 total = self._observe(ctx, req, target.provider, "partial", cache_result, timing, True)
                 await self._account(ctx, req, reservation, model=target.model, provider=target.provider,
                                     usage=partial, cache=cache_result, status="partial", latency_s=total)
@@ -466,8 +508,9 @@ class Gateway:
                 await self.cache.store(ctx.tenant.tenant_id, req, CachedCompletion(
                     text="".join(parts), model=end.model, provider=target.provider,
                     stop_reason=end.stop_reason, input_tokens=end.usage.input_tokens,
-                    output_tokens=end.usage.output_tokens))
-            yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+                    output_tokens=end.usage.output_tokens, content=end.content))
+            if implicit_open:
+                yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
             yield _sse("message_delta", {
                 "type": "message_delta", "delta": {"stop_reason": end.stop_reason},
                 "usage": end.usage.model_dump(),
@@ -487,11 +530,9 @@ class Gateway:
             "id": f"msg_gw_{uuid.uuid4().hex[:20]}", "type": "message", "role": "assistant",
             "model": c.model, "content": [], "stop_reason": None,
             "usage": {"input_tokens": 0, "output_tokens": 0}}})
-        yield _sse("content_block_start", {"type": "content_block_start", "index": 0,
-                                           "content_block": {"type": "text", "text": ""}})
-        yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
-                                           "delta": {"type": "text_delta", "text": c.text}})
-        yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+        for index, block in enumerate(c.blocks()):
+            for frame in _replay_block(index, block):
+                yield frame
         yield _sse("message_delta", {
             "type": "message_delta", "delta": {"stop_reason": c.stop_reason},
             "usage": {"input_tokens": c.input_tokens, "output_tokens": c.output_tokens},

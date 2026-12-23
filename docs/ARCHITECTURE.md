@@ -372,10 +372,29 @@ Logs are structured (JSON in prod) with a request id on every line (echoed as
 `X-Request-ID`). With the `otel` extra, FastAPI spans plus child spans per cache lookup
 and per provider attempt are exported over OTLP (Jaeger in docker-compose).
 
-## 9. Roadmap
+## 9. Content blocks, tools and model settings
 
-* Tool use, images and documents passthrough (schema currently text-only).
-* Prompt caching hints (`cache_control`) passthrough and cache-aware cost attribution.
+The request schema is the Messages API. Content blocks (text, image, document, tool_use,
+tool_result, thinking, redacted_thinking) are validated by `type` only and passed through
+unchanged, as are `tools`, `tool_choice`, `thinking`, `output_config` and the sampling
+fields. The gateway adds nothing the caller did not send; a model that rejects a setting
+answers 400 and the caller sees it. Responses and streams carry every block the model
+produced (tool_use input arrives as `input_json_delta` events).
+
+Caching with blocks:
+* The exact-cache key covers the blocks and settings; a text-only request keeps the key it
+  had before blocks were supported, so existing entries stay valid.
+* The semantic cache only takes text-only single-turn requests - a fuzzy match on a
+  request with tools or attachments is not safe.
+* `tool_use` answers are never cached (the stop reason is not cacheable), so a replay can
+  never hand back another call's tool ids.
+* Budget pre-checks estimate images at ~1,600 tokens each plus the serialised tool
+  definitions; the real usage from the provider reconciles the counters afterwards.
+
+## 10. Roadmap
+
+* Cache-aware cost attribution for prompt caching (`cache_control` is passed through on
+  system blocks and content blocks; reads and writes are not yet priced separately).
 * Weighted / latency-aware routing and per-alias canaries for model upgrades.
 * Budget fail-open/fail-closed policy per tenant; soft-limit alerts at 80%.
 * Real embedding model + ANN index for the semantic cache; shadow-mode evaluation.
