@@ -245,12 +245,13 @@ tokens nobody will read.
   similarity >= `GW_SEMANTIC_THRESHOLD` (default **0.95**, deliberately high).
   * **False positives are the real risk**: "How do I *enable* MFA?" vs "How do I *disable*
     MFA?" can be lexically very close. A wrong cached answer is worse than a slow right one.
-  * Mitigations implemented: high threshold; **single-turn prompts only** (multi-turn context
+  * Mitigations implemented: high threshold; the two prompts must have the same words in the
+    same order, ignoring case, punctuation and a few filler words; **single-turn prompts only** (multi-turn context
     changes meaning); prompt length cap; the scope key includes tenant, alias, system prompt,
     `max_tokens`, effort and stop sequences, so only the user text is compared fuzzily;
     per-request opt-out.
   * The default embedder is a deterministic **feature-hashing** embedder (offline, no
-    model): it catches near-duplicates (case, punctuation, word order), not paraphrases.
+    model): it catches near-duplicates (case, punctuation), not paraphrases.
     A real embedding model plugs in behind the `Embedder` port, and the threshold must be
     re-tuned on labelled pairs for it.
   * Recommended rollout: shadow mode first (log would-be hits, sample them for review), then

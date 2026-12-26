@@ -229,3 +229,14 @@ async def test_stream_failure_before_first_byte_raises_http_error(gw) -> None:
     p2.outcomes = [server_error()] * 2
     with pytest.raises(UpstreamUnavailable):
         await gateway.stream(ctx(directives=NO_CACHE), req(stream=True))
+
+
+async def test_client_leaving_after_the_first_chunk_releases_the_reservation(gw) -> None:
+    gateway, p1, _ = gw
+    p1.text = "one two three"
+    r = req(stream=True)
+    stream = await gateway.stream(ctx(directives=NO_CACHE), r)
+    assert (await gateway.budgets.current("acme"))[0] >= r.max_tokens  # worst case is reserved
+    await stream.__anext__()
+    await stream.aclose()
+    assert (await gateway.budgets.current("acme"))[0] < r.max_tokens  # only the estimate is billed
