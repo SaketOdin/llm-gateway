@@ -55,6 +55,23 @@ def test_semantic_hit_for_near_duplicate_prompt(setup) -> None:
     assert len(p1.calls) == 1
 
 
+LANDLORD = ("Write a short and polite email to my landlord explaining that the kitchen tap has been leaking "
+            "since last week and asking whether the plumber can come to the flat on {} morning before work")
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    (LANDLORD.format("Monday"), LANDLORD.format("Friday")),
+    (LANDLORD.format("Monday") + " as it is safe", LANDLORD.format("Monday") + " as it is not safe"),
+    (LANDLORD.format("Monday") + " at 7%", LANDLORD.format("Monday") + " at 19%"),
+])
+def test_one_changed_word_is_never_a_semantic_hit(setup, first: str, second: str) -> None:
+    client, p1 = setup
+    post(client, A, text=first)
+    assert post(client, A, text=second)["gateway"]["cache"] == "miss"
+    assert len(p1.calls) == 2
+    assert post(client, A, text=first.lower() + ".")["gateway"]["cache"] == "semantic"
+
+
 def test_semantic_miss_below_threshold(setup) -> None:
     client, p1 = setup
     post(client, A, text="How do I reset my VPN password?")

@@ -11,7 +11,10 @@ What is cacheable (``CachePolicy``)
 * The **semantic** cache is far riskier (a false positive returns an answer to a
   *different* question), so it is limited to single-turn requests with a short
   prompt, and the scope key includes tenant, alias, system prompt, max_tokens,
-  effort and stop sequences - only the user text is compared fuzzily.
+  effort and stop sequences - only the user text is compared fuzzily. Even then the two
+  prompts must have the same words in the same order, ignoring case, punctuation and a few
+  filler words (``wording``): in a long prompt "Monday" -> "Friday" or "7%" -> "19%"
+  barely moves the similarity score but needs a different answer.
 
 Tenant isolation: every key and every semantic scope starts with the tenant id, so
 one tenant can never be served another tenant's cached completion. Keys are also
@@ -82,33 +85,44 @@ class RedisKVCache:
 # -------------------------------------------------------------- semantic index port
 
 
+_FILLER = frozenset({"please", "hi", "hello", "hey", "thanks"})
+
+
+def wording(text: str) -> str:
+    """Digest of the words that can change the answer. Symbols inside a word ("-5", "50%", "c++") count."""
+    tokens = (t.strip(".,!?;:\"'()[]") for t in text.lower().split())
+    return hashlib.sha256(" ".join(t for t in tokens if t and t not in _FILLER).encode()).hexdigest()[:32]
+
+
 class SemanticIndex(Protocol):
-    async def search(self, scope: str, vector: list[float]) -> tuple[float, str] | None:
-        """Return (similarity, payload) of the nearest entry in ``scope``."""
+    async def search(self, scope: str, vector: list[float], words: str) -> tuple[float, str] | None:
+        """Return (similarity, payload) of the nearest entry in ``scope`` with the same ``wording``."""
         ...
 
-    async def add(self, scope: str, vector: list[float], payload: str, ttl: int) -> None: ...
+    async def add(self, scope: str, vector: list[float], words: str, payload: str, ttl: int) -> None: ...
 
 
 class MemorySemanticIndex:
     def __init__(self, max_entries_per_scope: int = 1000) -> None:
-        self._scopes: dict[str, list[tuple[list[float], str, float]]] = {}
+        self._scopes: dict[str, list[tuple[list[float], str, str, float]]] = {}
         self._max = max_entries_per_scope
 
-    async def search(self, scope: str, vector: list[float]) -> tuple[float, str] | None:
+    async def search(self, scope: str, vector: list[float], words: str) -> tuple[float, str] | None:
         now = time.monotonic()
-        entries = [e for e in self._scopes.get(scope, []) if e[2] > now]
+        entries = [e for e in self._scopes.get(scope, []) if e[3] > now]
         self._scopes[scope] = entries
         best: tuple[float, str] | None = None
-        for vec, payload, _ in entries:
+        for vec, entry_words, payload, _ in entries:
+            if entry_words != words:
+                continue
             score = cosine(vector, vec)
             if best is None or score > best[0]:
                 best = (score, payload)
         return best
 
-    async def add(self, scope: str, vector: list[float], payload: str, ttl: int) -> None:
+    async def add(self, scope: str, vector: list[float], words: str, payload: str, ttl: int) -> None:
         entries = self._scopes.setdefault(scope, [])
-        entries.append((vector, payload, time.monotonic() + ttl))
+        entries.append((vector, words, payload, time.monotonic() + ttl))
         if len(entries) > self._max:
             del entries[: len(entries) - self._max]
 
@@ -134,20 +148,22 @@ class RedisSemanticIndex:
         self._r = redis
         self._max = max_entries_per_scope
 
-    async def search(self, scope: str, vector: list[float]) -> tuple[float, str] | None:
+    async def search(self, scope: str, vector: list[float], words: str) -> tuple[float, str] | None:
         raw_entries: list[Any] = await self._r.lrange(f"sem:{scope}", 0, self._max - 1)
         best: tuple[float, str] | None = None
         for raw in raw_entries:
             entry = json.loads(raw)
+            if entry.get("w") != words:  # also skips entries written before "w" existed
+                continue
             score = cosine(vector, _unpack(entry["v"]))
             if best is None or score > best[0]:
                 best = (score, entry["p"])
         return best
 
-    async def add(self, scope: str, vector: list[float], payload: str, ttl: int) -> None:
+    async def add(self, scope: str, vector: list[float], words: str, payload: str, ttl: int) -> None:
         key = f"sem:{scope}"
         pipe = self._r.pipeline()
-        pipe.lpush(key, json.dumps({"v": _pack(vector), "p": payload}))
+        pipe.lpush(key, json.dumps({"v": _pack(vector), "w": words, "p": payload}))
         pipe.ltrim(key, 0, self._max - 1)
         pipe.expire(key, ttl)
         await pipe.execute()
@@ -245,7 +261,8 @@ class ResponseCache:
             return "exact", CachedCompletion.loads(raw), 1.0
         scope = self.semantic_scope(tenant, req)
         if scope is not None and self._semantic is not None:
-            hit = await self._semantic.search(scope, self._embedder.embed(req.messages[0].text()))
+            text = req.messages[0].text()
+            hit = await self._semantic.search(scope, self._embedder.embed(text), wording(text))
             if hit is not None and hit[0] >= self._threshold:
                 return "semantic", CachedCompletion.loads(hit[1]), hit[0]
             return "miss", None, hit[0] if hit else None
@@ -258,5 +275,5 @@ class ResponseCache:
         await self._kv.set(self.exact_key(tenant, req), payload, self._ttl)
         scope = self.semantic_scope(tenant, req)
         if scope is not None and self._semantic is not None:
-            vector = self._embedder.embed(req.messages[0].text())
-            await self._semantic.add(scope, vector, payload, self._ttl)
+            text = req.messages[0].text()
+            await self._semantic.add(scope, self._embedder.embed(text), wording(text), payload, self._ttl)

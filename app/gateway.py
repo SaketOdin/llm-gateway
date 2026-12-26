@@ -438,9 +438,6 @@ class Gateway:
         timing: Timing, cache_result: str,
     ) -> AsyncIterator[bytes]:
         message_id = f"msg_gw_{uuid.uuid4().hex[:20]}"
-        yield _sse("message_start", {"type": "message_start", "message": {
-            "id": message_id, "type": "message", "role": "assistant", "model": target.model,
-            "content": [], "stop_reason": None, "usage": {"input_tokens": 0, "output_tokens": 0}}})
         # Providers either emit block events (Claude: text, tool_use, thinking at their own indexes)
         # or bare TextDelta for one implicit text block at index 0 (the fake provider).
         implicit_open = False
@@ -448,7 +445,10 @@ class Gateway:
         parts: list[str] = []
         end: StreamEnd | None = None
         stream_started = time.perf_counter()
-        try:
+        try:  # covers the first yield too: a client may leave right after it, with the budget reserved
+            yield _sse("message_start", {"type": "message_start", "message": {
+                "id": message_id, "type": "message", "role": "assistant", "model": target.model,
+                "content": [], "stop_reason": None, "usage": {"input_tokens": 0, "output_tokens": 0}}})
             event: StreamEvent | None = first
             while event is not None:
                 if isinstance(event, TextDelta):

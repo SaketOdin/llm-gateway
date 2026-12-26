@@ -98,7 +98,7 @@ and extraction traffic. Callers who want a fresh sample send `Cache-Control: no-
 
 **Q: What's the danger of the semantic cache?** (ARCHITECTURE 4.5)
 False positives: "enable MFA" vs "disable MFA" can be lexically close, and a wrong cached
-answer is worse than a slow correct one. Mitigations: 0.95 threshold, single-turn only,
+answer is worse than a slow correct one. Mitigations: 0.95 threshold, same words in the same order, single-turn only,
 prompt-length cap, scope includes system prompt/max_tokens/effort, tenant isolation,
 opt-out header, and a shadow-mode rollout to measure precision before enabling.
 
